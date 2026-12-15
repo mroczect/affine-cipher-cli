@@ -1,38 +1,26 @@
 #!/usr/bin/env sh
-# Installation script for affine-cipher-cli
-# Usage: curl -fsSL https://raw.githubusercontent.com/mroczect/affine-cipher-cli/master/scripts/install.sh | sh
 set -eu
 
 REPO="mroczect/affine-cipher-cli"
 BIN_NAME="cipher_tool"
+VERSION_OVERRIDE="${1:-}"
 
-# Colors
-if command -v tput >/dev/null 2>&1; then
-    RED=$(tput setaf 1 2>/dev/null || true)
-    GREEN=$(tput setaf 2 2>/dev/null || true)
-    YELLOW=$(tput setaf 3 2>/dev/null || true)
-    RESET=$(tput sgr0 2>/dev/null || true)
-else
-    RED='\033[0;31m'
-    GREEN='\033[0;32m'
-    YELLOW='\033[1;33m'
-    RESET='\033[0m'
-fi
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+info()  { printf "${GREEN}==>${NC} %s\n" "$1"; }
+warn()  { printf "${YELLOW}==>${NC} %s\n" "$1"; }
+error() { printf "${RED}ERROR:${NC} %s\n" "$1" >&2; exit 1; }
 
-info() { printf "${GREEN}==>${RESET} %s\n" "$1"; }
-warn() { printf "${YELLOW}==>${RESET} %s\n" "$1"; }
-error() { printf "${RED}ERROR:${RESET} %s\n" "$1" >&2; exit 1; }
-
-# Detect OS
+# ============================================================================
+# Detect OS & arch
+# ============================================================================
 os="$(uname -s)"
 case "$os" in
-    Linux*) OS="linux" ;;
+    Linux*)  OS="linux" ;;
     Darwin*) OS="macos" ;;
     MINGW*|MSYS*|CYGWIN*) OS="windows" ;;
     *) error "Unsupported OS: $os" ;;
 esac
 
-# Detect architecture
 arch="$(uname -m)"
 case "$arch" in
     x86_64|amd64) ARCH="x86_64" ;;
@@ -42,52 +30,80 @@ esac
 
 info "Detected: ${OS}-${ARCH}"
 
-# Determine target and extension
+# ============================================================================
+# Determine target, archive extension, binary name
+# ============================================================================
 if [ "$OS" = "windows" ]; then
     TARGET="x86_64-windows-gnu"
     EXT="zip"
     BIN_EXT=".exe"
+elif [ "$OS" = "linux" ]; then
+    # Prefer musl (static) to avoid glibc version mismatches
+    TARGET="${ARCH}-linux-musl"
+    EXT="tar.gz"
+    BIN_EXT=""
 else
-    TARGET="${ARCH}-${OS}"
+    TARGET="${ARCH}-macos"
     EXT="tar.gz"
     BIN_EXT=""
 fi
 
-# Fetch latest version from GitHub API
-info "Fetching latest release..."
-if command -v curl >/dev/null 2>&1; then
-    LATEST=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest")
-    VERSION=$(echo "$LATEST" | grep '"tag_name"' | sed 's/.*"tag_name": "\([^"]*\)".*/\1/')
-elif command -v wget >/dev/null 2>&1; then
-    LATEST=$(wget -qO- "https://api.github.com/repos/${REPO}/releases/latest")
-    VERSION=$(echo "$LATEST" | grep '"tag_name"' | sed 's/.*"tag_name": "\([^"]*\)".*/\1/')
+# ============================================================================
+# Resolve version (no GitHub API call — avoids 403 rate limit)
+# ============================================================================
+if [ -n "$VERSION_OVERRIDE" ]; then
+    VERSION="$VERSION_OVERRIDE"
+    info "Using override version: ${VERSION}"
 else
-    error "curl or wget required"
+    info "Resolving latest version via release redirect..."
+
+    # GitHub's /releases/latest returns 302 redirect to /releases/tag/vX.Y.Z
+    # We follow the redirect with -L and capture the final URL, then parse tag.
+    RELEASE_URL="https://github.com/${REPO}/releases/latest"
+
+    if command -v curl >/dev/null 2>&1; then
+        FINAL_URL=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$RELEASE_URL") \
+            || error "Failed to resolve latest version. Network issue or no releases exist."
+    elif command -v wget >/dev/null 2>&1; then
+        FINAL_URL=$(wget --server-response --max-redirect=5 -O /dev/null "$RELEASE_URL" 2>&1 \
+            | grep -i "^Location:" | tail -1 | awk '{print $2}')
+        [ -z "$FINAL_URL" ] && error "Failed to resolve latest version via wget."
+    else
+        error "curl or wget required"
+    fi
+
+    # Extract tag from URL like: .../releases/tag/v1.0.8
+    VERSION=$(echo "$FINAL_URL" | sed 's|.*/tag/||' | sed 's|[?#].*||')
+    [ -z "$VERSION" ] && error "Could not parse version from: $FINAL_URL"
+
+    info "Latest version: ${VERSION}"
 fi
 
-[ -z "$VERSION" ] && error "Failed to fetch latest version"
-
-info "Latest version: ${VERSION}"
-
-# Construct download URL
+# ============================================================================
+# Download archive directly (no API)
+# ============================================================================
 ARCHIVE_NAME="${BIN_NAME}-${TARGET}-${VERSION}.${EXT}"
-URL="https://github.com/${REPO}/releases/download/${VERSION}/${ARCHIVE_NAME}"
+DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${ARCHIVE_NAME}"
 
 info "Downloading ${ARCHIVE_NAME}..."
 
-# Create temp directory
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
-
-# Download
 ARCHIVE="${TMPDIR}/${ARCHIVE_NAME}"
+
 if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -o "$ARCHIVE" "$URL" || error "Download failed: $URL"
+    curl -fsSL --retry 3 -o "$ARCHIVE" "$DOWNLOAD_URL" \
+        || error "Download failed: $DOWNLOAD_URL"
 elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$ARCHIVE" "$URL" || error "Download failed: $URL"
+    wget -q --tries=3 -O "$ARCHIVE" "$DOWNLOAD_URL" \
+        || error "Download failed: $DOWNLOAD_URL"
 fi
 
+info "Downloaded $(du -h "$ARCHIVE" | cut -f1)"
+
+# ============================================================================
 # Extract
+# ============================================================================
 info "Extracting..."
 cd "$TMPDIR"
 if [ "$EXT" = "zip" ]; then
@@ -97,27 +113,28 @@ else
     tar -xzf "$ARCHIVE"
 fi
 
-# Find binary
+# ============================================================================
+# Find binary (handle both flat and nested archive structures)
+# ============================================================================
 BINARY=$(find . -name "${BIN_NAME}${BIN_EXT}" -type f | head -1)
 [ -z "$BINARY" ] && error "Binary not found in archive"
 
-# Determine install location
+# ============================================================================
+# Install location
+# ============================================================================
 if [ -n "${PREFIX:-}" ]; then
     BINDIR="${PREFIX}/bin"
-elif [ "$OS" = "macos" ] && [ -d "/usr/local/bin" ]; then
+elif [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
     BINDIR="/usr/local/bin"
-elif [ "$OS" = "linux" ] && [ -d "/usr/local/bin" ]; then
-    BINDIR="/usr/local/bin"
-elif [ -n "${HOME:-}" ] && [ -d "$HOME/.local/bin" ]; then
+elif [ -d "$HOME/.local/bin" ]; then
     BINDIR="$HOME/.local/bin"
 else
-    BINDIR="${HOME:-.}/.local/bin"
+    BINDIR="$HOME/.local/bin"
 fi
 
 mkdir -p "$BINDIR"
-
-# Install
 DEST="${BINDIR}/${BIN_NAME}${BIN_EXT}"
+
 info "Installing to ${DEST}"
 
 if [ -w "$BINDIR" ]; then
@@ -133,12 +150,27 @@ else
     fi
 fi
 
-# Verify
+# ============================================================================
+# Verify + PATH hint
+# ============================================================================
 info "Installation complete!"
 
-if command -v "$BIN_NAME" >/dev/null 2>&1; then
-    info "Verified: $(${BIN_NAME} --help 2>&1 | head -1 || echo 'installed successfully')"
-else
-    warn "Add ${BINDIR} to your PATH:"
-    echo "  export PATH=\"${BINDIR}:\$PATH\""
+if [ "$OS" != "windows" ]; then
+    # Check if BINDIR is in PATH
+    case ":$PATH:" in
+        *":${BINDIR}:"*) ;;
+        *)
+            warn "Add to PATH:"
+            echo "  export PATH=\"${BINDIR}:\$PATH\""
+            ;;
+    esac
 fi
+
+# Quick smoke test
+if "$DEST" --help >/dev/null 2>&1; then
+    info "Verified: binary runs successfully"
+else
+    warn "Binary installed but could not run --help"
+fi
+
+info "Run '${BIN_NAME} --help' to get started"
