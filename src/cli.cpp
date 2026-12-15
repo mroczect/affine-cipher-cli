@@ -9,23 +9,67 @@
 #include <string_view>
 #include <variant>
 
+/**
+ * Implementation of the CLI driver.
+ *
+ * Structure:
+ *   - Mode    — enum of the three valid subcommands
+ *   - Command — parsed valid command with all arguments
+ *   - Error   — parse failure with message and usage flag
+ *   - parse() — argv → variant<Command, Error>, no exceptions
+ *   - handle* — command execution, returns exit code
+ *   - run()   — top-level dispatch
+ *
+ * No exceptions are thrown anywhere. Parse failures are represented as
+ * Error in the variant; handlers report errors to stderr and return an
+ * exit code.
+ */
 namespace cli {
 namespace {
 
+/**
+ * Mode — the three subcommands supported by cipher_tool.
+ */
 enum class Mode { Encrypt, Decrypt, Validate };
 
+/**
+ * Command — a successfully parsed subcommand with all arguments.
+ *
+ * For Mode::Validate, only `a` is meaningful; `text` and `b` are present
+ * for struct uniformity but unused.
+ */
 struct Command {
     Mode mode;
-    std::string text;
-    int a;
-    int b;
+    std::string text;   // cipher input (empty for Validate)
+    int a;              // key component 'a' (or the argument for Validate)
+    int b;              // key component 'b' (unused for Validate)
 };
 
+/**
+ * Error — a parse failure.
+ *
+ * `message` is a human-readable description. `usage` is true if the error
+ * should be followed by the usage synopsis on stderr (as distinct from
+ * runtime errors like invalid key, which do not need usage).
+ */
 struct Error {
     std::string message;
     bool usage;
 };
 
+/**
+ * parseInt — parse a string_view as base-10 int, no exceptions.
+ *
+ * Uses std::from_chars (C++17): locale-independent, no allocation.
+ * Returns std::nullopt on any of:
+ *   - empty input
+ *   - non-digit characters
+ *   - trailing garbage
+ *   - overflow
+ *
+ * Rejects leading '+' or whitespace; only pure integer strings accepted.
+ * Negative numbers accepted (from_chars parses the sign).
+ */
 std::optional<int> parseInt(std::string_view s) noexcept {
     if (s.empty()) return std::nullopt;
     int value = 0;
@@ -34,6 +78,13 @@ std::optional<int> parseInt(std::string_view s) noexcept {
     return value;
 }
 
+/**
+ * printUsage — emit usage synopsis to a stream.
+ *
+ * Uses argv[0] as the program name so the synopsis matches how the user
+ * invoked the tool. Takes an ostream reference so callers can direct
+ * usage to stdout (--help) or stderr (errors).
+ */
 void printUsage(std::ostream& os, std::string_view prog) {
     os << "Usage:\n"
        << "  " << prog << " validate <a>\n"
@@ -41,6 +92,21 @@ void printUsage(std::ostream& os, std::string_view prog) {
        << "  " << prog << " decrypt <text> <a> <b>\n";
 }
 
+/**
+ * parse — parse argv into a Command or Error.
+ *
+ * Grammar:
+ *   cipher_tool validate <a>
+ *   cipher_tool encrypt  <text> <a> <b>
+ *   cipher_tool decrypt  <text> <a> <b>
+ *
+ * Any deviation (wrong arg count, non-integer where integer expected,
+ * unknown subcommand) returns Error{message, usage=true}. There is no
+ * partial-parse outcome.
+ *
+ * Returns variant<Command, Error>; callers use std::get_if to inspect.
+ * The variant is guaranteed to hold exactly one of the two alternatives.
+ */
 std::variant<Command, Error> parse(int argc, char** argv) {
     if (argc < 2) {
         return Error{ "no command given", true };
@@ -71,6 +137,25 @@ std::variant<Command, Error> parse(int argc, char** argv) {
     return Error{ "unknown command: " + std::string(mode), true };
 }
 
+/**
+ * handleValidate — execute the `validate` subcommand.
+ *
+ * Validates the 'a' component of an affine key:
+ *   1. Normalize a into [0, 26)
+ *   2. Check gcd(a, 26) == 1
+ *
+ * On success prints VALID plus the inverse (useful side-output — users
+ * often want to know what a^-1 is). On failure prints INVALID plus the
+ * actual gcd and a hint explaining the requirement.
+ *
+ * Returns:
+ *   0  key is valid
+ *   2  key is invalid (gcd(a, 26) != 1)
+ *
+ * Output format:
+ *   Line 1: "VALID" or "INVALID"
+ *   Lines 2+: indented "key : value" pairs — stable for tests
+ */
 int handleValidate(int rawA) {
     const int a = mod::positive(rawA, affine::ALPHABET);
 
@@ -94,6 +179,21 @@ int handleValidate(int rawA) {
     return 0;
 }
 
+/**
+ * handleCipher — execute the `encrypt` or `decrypt` subcommand.
+ *
+ * Validates the key via makeKey(). If invalid (gcd(a, 26) != 1), prints
+ * an error to stderr and returns exit code 2. Deliberately distinct from
+ * generic argument errors (1) so scripts can distinguish "bad key" from
+ * "bad command".
+ *
+ * For decrypt, also prints the inverse — useful for auditing that decrypt
+ * is consistent with the key.
+ *
+ * Returns:
+ *   0  operation succeeded
+ *   2  key invalid (no inverse exists)
+ */
 int handleCipher(Mode mode, std::string_view text, int rawA, int rawB) {
     const auto key = affine::makeKey(rawA, rawB);
 
