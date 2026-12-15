@@ -9,32 +9,107 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            artifact_name: cipher_tool-linux-x64
-            binary_name: cipher_tool
-            archive_ext: tar.gz
-          - os: macos-13
-            artifact_name: cipher_tool-macos-x64
-            binary_name: cipher_tool
-            archive_ext: tar.gz
-          - os: windows-latest
-            artifact_name: cipher_tool-windows-x64
-            binary_name: cipher_tool.exe
-            archive_ext: zip
+  # ===========================================================================
+  # BUILD — one job per OS, each with its own native shell
+  # ===========================================================================
+  build-linux:
+    name: Build Linux x64
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup MSYS2 (Windows)
-        if: runner.os == 'Windows'
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential
+
+      - name: Build release binary
+        run: make CXX=g++ clean all
+
+      - name: Verify binary
+        run: |
+          ls -lh build/cipher_tool
+          file build/cipher_tool
+
+      - name: Package release
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          DIST="cipher_tool-linux-x64-${VERSION}"
+          mkdir -p "$DIST"
+          cp build/cipher_tool "$DIST/"
+          [ -f README.md ] && cp README.md "$DIST/"
+          [ -f LICENSE ] && cp LICENSE "$DIST/"
+          [ -f CHANGELOG.md ] && cp CHANGELOG.md "$DIST/"
+          tar -czf "${DIST}.tar.gz" "$DIST"
+          ls -lh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: cipher_tool-linux-x64-*.tar.gz
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS x64
+    runs-on: macos-13
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build release binary
+        run: make CXX=clang++ clean all
+
+      - name: Verify binary
+        run: |
+          ls -lh build/cipher_tool
+          file build/cipher_tool
+
+      - name: Package release
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          DIST="cipher_tool-macos-x64-${VERSION}"
+          mkdir -p "$DIST"
+          cp build/cipher_tool "$DIST/"
+          [ -f README.md ] && cp README.md "$DIST/"
+          [ -f LICENSE ] && cp LICENSE "$DIST/"
+          [ -f CHANGELOG.md ] && cp CHANGELOG.md "$DIST/"
+          tar -czf "${DIST}.tar.gz" "$DIST"
+          ls -lh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64
+          path: cipher_tool-macos-x64-*.tar.gz
+          retention-days: 7
+
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Force LF line endings
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf input
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -42,100 +117,84 @@ jobs:
           install: >-
             make
             mingw-w64-ucrt-x86_64-gcc
-
-      - name: Install build tools (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential
+            zip
 
       - name: Build release binary
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" == "Windows" ]; then
-            # Windows: use MSYS2 shell
-            make CXX=g++ clean all
-          else
-            # Linux/macOS: static linking for portability
-            make CXX=g++ clean all
-          fi
+        run: make CXX=g++ clean all
 
-      - name: Verify binary exists
-        shell: bash
+      - name: Verify binary
         run: |
-          if [ ! -f "build/${{ matrix.binary_name }}" ]; then
-            echo "ERROR: Binary not found at build/${{ matrix.binary_name }}"
-            exit 1
-          fi
-          ls -lh build/
+          ls -lh build/cipher_tool.exe
+          file build/cipher_tool.exe
 
       - name: Package release
-        shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME}"
-          DIST_DIR="${{ matrix.artifact_name }}-${VERSION}"
-          mkdir -p "$DIST_DIR"
-
-          # Copy binary
-          cp "build/${{ matrix.binary_name }}" "$DIST_DIR/"
-
-          # Copy documentation
-          [ -f README.md ] && cp README.md "$DIST_DIR/"
-          [ -f LICENSE ] && cp LICENSE "$DIST_DIR/"
-          [ -f CHANGELOG.md ] && cp CHANGELOG.md "$DIST_DIR/"
-
-          # Create archive
-          if [ "${{ matrix.archive_ext }}" == "zip" ]; then
-            # Windows: create zip
-            cd "$DIST_DIR" && zip -r "../${DIST_DIR}.zip" . && cd ..
-            echo "ARCHIVE=${DIST_DIR}.zip" >> $GITHUB_ENV
-          else
-            # Linux/macOS: create tar.gz
-            tar -czf "${DIST_DIR}.tar.gz" "$DIST_DIR"
-            echo "ARCHIVE=${DIST_DIR}.tar.gz" >> $GITHUB_ENV
-          fi
+          DIST="cipher_tool-windows-x64-${VERSION}"
+          mkdir -p "$DIST"
+          cp build/cipher_tool.exe "$DIST/"
+          [ -f README.md ] && cp README.md "$DIST/"
+          [ -f LICENSE ] && cp LICENSE "$DIST/"
+          [ -f CHANGELOG.md ] && cp CHANGELOG.md "$DIST/"
+          zip -r "${DIST}.zip" "$DIST"
+          ls -lh
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ env.ARCHIVE }}
+          name: windows-x64
+          path: cipher_tool-windows-x64-*.zip
           retention-days: 7
 
+  # ===========================================================================
+  # RELEASE — aggregate all artifacts and publish
+  # ===========================================================================
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Full history for changelog comparison
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
-          path: ./artifacts
+          path: ./release-assets
 
-      - name: Prepare release assets
+      - name: Flatten and list assets
         run: |
-          mkdir -p ./release-assets
+          # Artifacts come in nested folders: ./release-assets/{linux-x64,macos-x64,windows-x64}/*.tar.gz|.zip
+          # Flatten into a single directory
+          find ./release-assets -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec mv {} ./release-assets/ \;
+          # Remove empty subdirectories
+          find ./release-assets -mindepth 1 -type d -empty -delete
+          ls -lh ./release-assets/
 
-          # Flatten artifact structure
-          find ./artifacts -name "*.zip" -o -name "*.tar.gz" | while read file; do
-            cp "$file" ./release-assets/
-          done
-
-          # Generate SHA256 checksums
+      - name: Generate SHA256 checksums
+        run: |
           cd ./release-assets
-          sha256sum *.zip *.tar.gz 2>/dev/null > SHA256SUMS.txt || true
-
-          # Show checksums
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          echo "=== SHA256SUMS.txt ==="
           cat SHA256SUMS.txt
 
+      - name: Find previous tag
+        id: prev_tag
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Generate release notes
-        id: release_notes
+        id: notes
         run: |
           VERSION="${GITHUB_REF_NAME}"
+          PREV="${{ steps.prev_tag.outputs.prev_tag }}"
 
           cat > release_notes.md << EOF
           ## 🚀 Affine Cipher CLI ${VERSION}
@@ -144,15 +203,15 @@ jobs:
 
           ### 📦 Downloads
 
-          | Platform | Architecture | Download |
-          |----------|-------------|----------|
-          | Linux    | x64         | \`cipher_tool-linux-x64-${VERSION}.tar.gz\` |
-          | macOS    | x64         | \`cipher_tool-macos-x64-${VERSION}.tar.gz\` |
-          | Windows  | x64         | \`cipher_tool-windows-x64-${VERSION}.zip\` |
+          | Platform | File |
+          |----------|------|
+          | Linux x64    | \`cipher_tool-linux-x64-${VERSION}.tar.gz\` |
+          | macOS x64    | \`cipher_tool-macos-x64-${VERSION}.tar.gz\` |
+          | Windows x64  | \`cipher_tool-windows-x64-${VERSION}.zip\` |
 
           ### 🔒 Verification
 
-          Verify your download integrity:
+          Download \`SHA256SUMS.txt\` and verify:
 
           \`\`\`bash
           sha256sum -c SHA256SUMS.txt
@@ -160,26 +219,28 @@ jobs:
 
           ### 📝 Installation
 
-          **Linux/macOS:**
+          **Linux / macOS:**
           \`\`\`bash
-          tar -xzf cipher_tool-*-x64-${VERSION}.tar.gz
-          ./cipher_tool -h
+          tar -xzf cipher_tool-*.tar.gz
+          cd cipher_tool-*
+          ./cipher_tool --help
           \`\`\`
 
           **Windows:**
           \`\`\`powershell
           Expand-Archive cipher_tool-windows-x64-${VERSION}.zip
-          .\cipher_tool.exe -h
+          cd cipher_tool-windows-x64-${VERSION}
+          .\\cipher_tool.exe --help
           \`\`\`
-
-          ### 🔄 Changelog
-
-          See [CHANGELOG.md](CHANGELOG.md) for full details.
-
-          ---
-
-          **Full Changelog**: https://github.com/${{ github.repository }}/compare/$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "v0.0.0")...${VERSION}
           EOF
+
+          # Append changelog link if we have a previous tag
+          if [ -n "$PREV" ]; then
+            echo "" >> release_notes.md
+            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV}...${VERSION}" >> release_notes.md
+          fi
+
+          cat release_notes.md
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -187,7 +248,9 @@ jobs:
           name: Release ${{ github.ref_name }}
           body_path: release_notes.md
           files: |
-            ./release-assets/*
+            ./release-assets/*.tar.gz
+            ./release-assets/*.zip
+            ./release-assets/SHA256SUMS.txt
           draft: false
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}
           generate_release_notes: false
