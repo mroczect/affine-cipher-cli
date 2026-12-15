@@ -1,0 +1,145 @@
+name: CD - Cross-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*" # Triggers only on tags like v1.0.0, v2.1.3-rc1
+
+jobs:
+  build-matrix:
+    name: Build ${{ matrix.os-name }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            os-name: linux
+            arch: x64
+          - os: ubuntu-24.04-arm
+            os-name: linux
+            arch: arm64
+          - os: macos-13
+            os-name: macos
+            arch: x64
+          - os: macos-14
+            os-name: macos
+            arch: arm64
+          - os: windows-latest
+            os-name: windows
+            arch: x64
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-make
+
+      - name: Setup Build Tools (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" == "Linux" ]; then
+            sudo apt-get update && sudo apt-get install -y build-essential
+          fi
+
+      - name: Build Release Binaries
+        shell: msys2 {0}
+        run: make all
+
+      - name: Package Artifacts
+        shell: msys2 {0}
+        run: |
+          VERSION="${{ github.ref_name }}"
+          DIST_DIR="affine-cipher-cli-${{ matrix.os-name }}-${{ matrix.arch }}-${VERSION}"
+          mkdir -p "$DIST_DIR"
+
+          # Copy main binary
+          cp build/cipher_tool "$DIST_DIR/" 2>/dev/null || true
+          cp build/cipher_tool.exe "$DIST_DIR/" 2>/dev/null || true
+
+          # Copy test simulation binary
+          cp tests/galonku-flow/build/galonku_flow "$DIST_DIR/" 2>/dev/null || true
+          cp tests/galonku-flow/build/galonku_flow.exe "$DIST_DIR/" 2>/dev/null || true
+
+          # Copy documentation
+          cp README.md "$DIST_DIR/" 2>/dev/null || true
+          [ -f LICENSE ] && cp LICENSE "$DIST_DIR/" || true
+
+          # Compress based on OS
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            7z a -tzip "${DIST_DIR}.zip" "$DIST_DIR"
+            echo "ARTIFACT_PATH=${DIST_DIR}.zip" >> $GITHUB_ENV
+            echo "ARTIFACT_EXT=zip" >> $GITHUB_ENV
+          else
+            tar -czvf "${DIST_DIR}.tar.gz" "$DIST_DIR"
+            echo "ARTIFACT_PATH=${DIST_DIR}.tar.gz" >> $GITHUB_ENV
+            echo "ARTIFACT_EXT=tar.gz" >> $GITHUB_ENV
+          fi
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: affine-cipher-cli-${{ matrix.os-name }}-${{ matrix.arch }}
+          path: ${{ env.ARTIFACT_PATH }}
+          if-no-files-found: error
+          retention-days: 5
+
+  create-release:
+    name: Create GitHub Release
+    needs: build-matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Required to create releases and upload assets
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./release-assets
+
+      - name: Generate SHA256 Checksums
+        run: |
+          cd ./release-assets
+          echo "# SHA256 Checksums for ${{ github.ref_name }}" > SHA256SUMS.txt
+          for file in *; do
+            if [ -f "$file" ] && [ "$file" != "SHA256SUMS.txt" ]; then
+              sha256sum "$file" >> SHA256SUMS.txt
+            fi
+          done
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Release ${{ github.ref_name }}
+          body: |
+            ## 🚀 Affine Cipher CLI ${{ github.ref_name }}
+
+            Cross-platform binaries for Linux, macOS, and Windows.
+
+            ### 📦 Included Files
+            - `affine-cipher-cli-{os}-{arch}-${{ github.ref_name }}.tar.gz` (Linux/macOS)
+            - `affine-cipher-cli-{os}-{arch}-${{ github.ref_name }}.zip` (Windows)
+
+            ### 🔒 Integrity Verification
+            Verify your download using the `SHA256SUMS.txt` file attached to this release:
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+
+            ### 📝 Changelog
+            - Automated cross-platform build via GitHub Actions.
+            - Includes `cipher_tool` and `galonku_flow` simulation binaries.
+          files: |
+            ./release-assets/*
+          draft: false
+          prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}

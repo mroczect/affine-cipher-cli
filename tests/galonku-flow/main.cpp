@@ -148,6 +148,18 @@
 #include <sys/wait.h>
 #include <vector>
 
+#ifdef _WIN32
+    #include <process.h>
+    // Di Windows/MinGW, pclose mengembalikan exit code langsung.
+    // Macro ini meniru perilaku POSIX agar kode di bawahnya tetap sama.
+    #ifndef WIFEXITED
+    #define WIFEXITED(status) (((status) & 0xFF) == 0)
+    #endif
+    #ifndef WEXITSTATUS
+    #define WEXITSTATUS(status) (((status) >> 8) & 0xFF)
+    #endif
+#endif
+
 namespace {
 
 // ---------------------------------------------------------------------------
