@@ -17,12 +17,11 @@ run_case() {
 
     local ok=1
     if [[ "$exit_code" -ne "$expected_exit" ]]; then
-        echo "FAIL [$name]: exit $exit_code, expected $expected_exit"
+        echo "FAIL [$name] exit=$exit_code expected=$expected_exit"
         ok=0
     fi
     if [[ -n "$expected_substr" ]] && ! grep -qF -- "$expected_substr" <<< "$output"; then
-        echo "FAIL [$name]: missing: $expected_substr"
-        echo "  got: $output"
+        echo "FAIL [$name] missing: $expected_substr"
         ok=0
     fi
 
@@ -30,48 +29,36 @@ run_case() {
         echo "PASS [$name]"
         PASS=$((PASS + 1))
     else
+        echo "  output was:"
+        while IFS= read -r line; do
+            echo "    $line"
+        done <<< "$output"
         FAIL=$((FAIL + 1))
     fi
 }
 
-roundtrip() {
-    local name="$1"
-    local text="$2"
-    local a="$3"
-    local b="$4"
+# Expected tokens for orders in orders.txt (a=15, b=4):
+#   order 42 -> ORD42 -> GZX42
+#   order 43 -> ORD43 -> GZX43
+#   order 44 -> ORD44 -> GZX44
+#   order 45 -> ORD45 -> GZX45
+# HZX42 decrypts to VRD42 (prefix bad)
+# GZX99 decrypts to ORD99 (order missing)
 
-    local enc dec
-    enc=$("$BIN" encrypt "$text" "$a" "$b" | awk -F'hasil      : ' 'NF>1 {print $2}')
-    dec=$("$BIN" decrypt "$enc" "$a" "$b" | awk -F'hasil      : ' 'NF>1 {print $2}')
+run_case "full flow order 42"         0  "admin   result    VALID"    42
+run_case "full flow order 43"         0  "admin   result    VALID"    43
+run_case "verify valid token"         0  "admin   result    VALID"    --verify GZX42
+run_case "verify tampered token"      3  "admin   result    INVALID"  --verify HZX42
+run_case "verify garbage token"       3  "admin   result    INVALID"  --verify XXXXX
+run_case "verify non-existent order"  3  "admin   result    INVALID"  --verify GZX99
+run_case "agent unknown order"        1  "agent   result    ERROR"    999
 
-    if [[ "$dec" == "$text" ]]; then
-        echo "PASS [$name]"
-        PASS=$((PASS + 1))
-    else
-        echo "FAIL [$name]: roundtrip ($text -> $enc -> $dec)"
-        FAIL=$((FAIL + 1))
-    fi
-}
-
-run_case "encrypt VIRUS a=15 b=4"     0 "HUZSO"   encrypt VIRUS 15 4
-run_case "encrypt HELLO a=7 b=3"      0 "AFCCX"   encrypt HELLO 7 3
-run_case "decrypt HUZSO a=15 b=4"     0 "VIRUS"   decrypt HUZSO 15 4
-run_case "decrypt AFCCX a=7 b=3"      0 "HELLO"   decrypt AFCCX 7 3
-run_case "validate 15"                0 "VALID"   validate 15
-run_case "validate 7"                 0 "VALID"   validate 7
-run_case "validate 6"                 2 "INVALID" validate 6
-run_case "validate 13"                2 "INVALID" validate 13
-run_case "encrypt invalid a"          2 ""        encrypt VIRUS 6 4
-run_case "unknown command"            1 ""        foo
-run_case "validate invalid int"       1 ""        validate abc
-run_case "encrypt missing args"       1 ""        encrypt VIRUS
-run_case "no args"                    1 ""
-
-roundtrip "roundtrip VIRUS"    "VIRUS"   15 4
-roundtrip "roundtrip HELLO"    "HELLO"   7 3
-roundtrip "roundtrip ORD42"    "ORD42"   15 4
-roundtrip "roundtrip GALONKU"  "GALONKU" 25 2
+run_case "no args"                    1  "usage:"
+run_case "help"                       0  "usage:"              --help
+run_case "invalid id"                 1  "must be an integer"  abc
+run_case "negative id"                1  "must be positive"    -5
+run_case "verify missing token"       1  "needs <token>"       --verify
 
 echo
-echo "Summary: $PASS passed, $FAIL failed"
+echo "Result: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
