@@ -1,37 +1,76 @@
 Cipher Afin CLI
 ===============
 
-Tools CLI untuk enkripsi & dekripsi teks dengan Cipher Afin (mod 26).
-Validasi kunci pakai Algoritma Euclidean Diperluas.
+Command-line tool for encrypting, decrypting, and validating keys for the
+Affine cipher over the 26-letter Latin alphabet. Implements the modular
+arithmetic needed for the cipher: Euclidean remainder, GCD, and modular
+multiplicative inverse via extended Euclidean algorithm.
 
-Konteks: modul ini adalah komponen verifikasi token invoice untuk
-project PBL GalonKu (aplikasi pemesanan galon & gas).
+Context: this module is the invoice-token verification component for the
+GalonKu PBL project (a PHP + MySQL ordering application).
 
 Build
 -----
 
     make
 
-Debug build (dengan AddressSanitizer + UndefinedBehaviorSanitizer):
+Debug build with AddressSanitizer and UndefinedBehaviorSanitizer:
 
     make debug
 
 Test
 ----
 
-    make test          # E2E test dengan binary release
-    make test-debug    # E2E test dengan binary ber-sanitizer
+    make test          CLI tests + galonku-flow simulation
+    make test-debug    CLI tests, sanitizer build
+    make test-flow     run one full flow demo
 
-Perintah
+Commands
 --------
 
     ./build/cipher_tool validate <a>
     ./build/cipher_tool encrypt <text> <a> <b>
     ./build/cipher_tool decrypt <text> <a> <b>
 
-Exit code
----------
+Subcommand reference:
 
-    0  sukses
-    1  argumen salah / perintah tidak dikenal
-    2  kunci tidak valid (gcd(a, 26) != 1)
+  validate <a>
+      Check whether `a` is a valid affine key component (coprime to 26).
+      Prints VALID or INVALID, plus the inverse when valid.
+
+  encrypt <text> <a> <b>
+      Apply c = (a * p + b) mod 26 to each letter in <text>. Non-letters
+      pass through unchanged. Output is uppercase.
+
+  decrypt <text> <a> <b>
+      Apply p = aInv * (c - b) mod 26 to each letter in <text>, where
+      aInv is the modular inverse of `a` mod 26.
+
+Exit codes
+----------
+
+  0   Success
+  1   Argument error (missing args, unknown command, bad integer)
+  2   Key error (gcd(a, 26) != 1)
+
+Output format
+-------------
+
+Result lines use the marker `hasil      :` followed by the computed value:
+
+    $ ./build/cipher_tool encrypt VIRUS 15 4
+    ENCRYPT
+      input      : VIRUS
+      kunci      : a=15, b=4
+      hasil      : HUZSO
+
+Downstream tools (e.g. tests/galonku-flow) parse the `hasil` line to
+extract the cipher output.
+
+Modules
+-------
+
+  src/mod.hpp / mod.cpp         Modular arithmetic primitives
+  src/affine.hpp / affine.cpp   Affine cipher (encrypt, decrypt, key)
+  src/cli.hpp / cli.cpp         Command-line argument parsing, dispatch
+  src/main.cpp                  Entry point
