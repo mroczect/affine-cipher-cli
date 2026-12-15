@@ -1,0 +1,8 @@
+build/
+tests/galonku-flow/build/
+*.o
+*.out
+*.swp
+.DS_Store
+.velodiff_dist.diff
+.snapcat.md
