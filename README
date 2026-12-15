@@ -1,0 +1,37 @@
+Cipher Afin CLI
+===============
+
+Tools CLI untuk enkripsi & dekripsi teks dengan Cipher Afin (mod 26).
+Validasi kunci pakai Algoritma Euclidean Diperluas.
+
+Konteks: modul ini adalah komponen verifikasi token invoice untuk
+project PBL GalonKu (aplikasi pemesanan galon & gas).
+
+Build
+-----
+
+    make
+
+Debug build (dengan AddressSanitizer + UndefinedBehaviorSanitizer):
+
+    make debug
+
+Test
+----
+
+    make test          # E2E test dengan binary release
+    make test-debug    # E2E test dengan binary ber-sanitizer
+
+Perintah
+--------
+
+    ./build/cipher_tool validate <a>
+    ./build/cipher_tool encrypt <text> <a> <b>
+    ./build/cipher_tool decrypt <text> <a> <b>
+
+Exit code
+---------
+
+    0  sukses
+    1  argumen salah / perintah tidak dikenal
+    2  kunci tidak valid (gcd(a, 26) != 1)
