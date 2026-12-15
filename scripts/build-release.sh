@@ -1,156 +1,49 @@
-name: CD - Cross-Platform Release (Zig)
+#!/usr/bin/env bash
+set -euo pipefail
 
-on:
-  push:
-    tags:
-      - 'v*'
+VERSION="${1:-dev}"
+DIST="dist"
+ZIG="${ZIG:-zig}"
 
-permissions:
-  contents: write
+command -v "$ZIG" >/dev/null || { echo "zig not found"; exit 1; }
 
-jobs:
-  build:
-    name: Cross-compile all targets with Zig
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+rm -rf "$DIST" build-zig
+mkdir -p "$DIST" build-zig
 
-      - name: Install Zig
-        run: |
-          ZIG_VERSION="0.13.0"
-          wget -q "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz"
-          tar -xf "zig-linux-x86_64-${ZIG_VERSION}.tar.xz"
-          echo "$(pwd)/zig-linux-x86_64-${ZIG_VERSION}" >> "$GITHUB_PATH"
-          zig version
+SRC="src/mod.cpp src/affine.cpp src/cli.cpp src/main.cpp"
+CFLAGS="-std=c++20 -Wall -Wextra -Wpedantic -O2"
 
-      - name: Install zip (for Windows archive)
-        run: sudo apt-get update && sudo apt-get install -y zip
+build() {
+    local target="$1" bin="$2" ext="${3:-tar.gz}"
+    local out="build-zig/${target//\//-}/${bin}"
+    mkdir -p "$(dirname "$out")"
 
-      - name: Build all release targets
-        run: ./scripts/build-release.sh "${GITHUB_REF_NAME}"
+    if $ZIG c++ $CFLAGS -target "$target" -fno-sanitize=undefined -o "$out" $SRC 2>&1; then
+        local dir="${DIST}/cipher_tool-${target}-${VERSION}"
+        mkdir -p "$dir"
+        cp "$out" "$dir/"
+        for f in README.md LICENSE CHANGELOG.md; do
+            [ -f "$f" ] && cp "$f" "$dir/"
+        done
 
-      - name: Verify all artifacts
-        run: |
-          echo "=== Artifacts built ==="
-          ls -lh dist/
-          echo ""
-          echo "=== Checksums ==="
-          cat dist/SHA256SUMS.txt
+        if [ "$ext" = "zip" ]; then
+            (cd "$DIST" && zip -rq "cipher_tool-${target}-${VERSION}.zip" "cipher_tool-${target}-${VERSION}")
+        else
+            tar -czf "${DIST}/cipher_tool-${target}-${VERSION}.${ext}" -C "$DIST" "cipher_tool-${target}-${VERSION}"
+        fi
+        echo "ok: $target"
+    else
+        echo "fail: $target"
+    fi
+}
 
-      - name: Upload all artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-assets
-          path: dist/*
-          retention-days: 7
-          if-no-files-found: error
+build x86_64-linux-gnu    cipher_tool     tar.gz
+build x86_64-linux-musl   cipher_tool     tar.gz
+build aarch64-linux-gnu   cipher_tool     tar.gz
+build aarch64-linux-musl  cipher_tool     tar.gz
+build x86_64-macos        cipher_tool     tar.gz
+build aarch64-macos       cipher_tool     tar.gz
+build x86_64-windows-gnu  cipher_tool.exe zip
 
-  release:
-    name: Create GitHub Release
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: release-assets
-          path: ./release-assets
-
-      - name: List release assets
-        run: ls -lh ./release-assets/
-
-      - name: Find previous tag for changelog link
-        id: prev_tag
-        run: |
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
-          echo "Previous tag: ${PREV_TAG:-'(none - first release)'}"
-
-      - name: Generate release notes
-        run: |
-          VERSION="${GITHUB_REF_NAME}"
-          PREV="${{ steps.prev_tag.outputs.prev_tag }}"
-
-          cat > release_notes.md << 'EOF'
-          ## 🚀 Affine Cipher CLI ${{ github.ref_name }}
-
-          Cross-platform binaries built with **Zig cross-compiler** — all 7 targets from a single Linux runner.
-
-          ### 📦 Downloads
-
-          | Platform | Architecture | Notes | File |
-          |----------|-------------|-------|------|
-          | Linux | x64 | glibc (Ubuntu, Debian, CentOS) | `cipher_tool-linux-x64-${{ github.ref_name }}.tar.gz` |
-          | Linux | x64 | **musl static** (Alpine, containers, portable) | `cipher_tool-linux-x64-static-${{ github.ref_name }}.tar.gz` |
-          | Linux | ARM64 | glibc (Raspberry Pi 4, AWS Graviton) | `cipher_tool-linux-arm64-${{ github.ref_name }}.tar.gz` |
-          | Linux | ARM64 | **musl static** (ARM portable) | `cipher_tool-linux-arm64-static-${{ github.ref_name }}.tar.gz` |
-          | macOS | x64 | Intel Mac | `cipher_tool-macos-x64-${{ github.ref_name }}.tar.gz` |
-          | macOS | ARM64 | Apple Silicon (M1/M2/M3) | `cipher_tool-macos-arm64-${{ github.ref_name }}.tar.gz` |
-          | Windows | x64 | MinGW-w64 | `cipher_tool-windows-x64-${{ github.ref_name }}.zip` |
-
-          ### 🔒 Integrity Verification
-
-          Every release includes `SHA256SUMS.txt`. Verify your download:
-
-          ```bash
-          # Download the checksum file, then:
-          sha256sum -c SHA256SUMS.txt
-          ```
-
-          ### 📝 Installation
-
-          **Linux / macOS:**
-          ```bash
-          tar -xzf cipher_tool-*.tar.gz
-          cd cipher_tool-*
-          ./cipher_tool --help
-
-          # Optional: install to PATH
-          sudo cp cipher_tool /usr/local/bin/
-          ```
-
-          **Windows (PowerShell):**
-          ```powershell
-          Expand-Archive cipher_tool-windows-x64-${{ github.ref_name }}.zip
-          cd cipher_tool-windows-x64-${{ github.ref_name }}
-          .\cipher_tool.exe --help
-          ```
-
-          ### 🛠️ Build Info
-
-          - **Cross-compiler**: Zig $(zig version)
-          - **C++ Standard**: C++20
-          - **Optimization**: -O2 (release)
-          - **Static linking**: musl variants (no libc dependency)
-          EOF
-
-          # Append changelog link if we have a previous tag
-          if [ -n "$PREV" ]; then
-            echo "" >> release_notes.md
-            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV}...${VERSION}" >> release_notes.md
-          fi
-
-          echo "=== Release notes preview ==="
-          cat release_notes.md
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Release ${{ github.ref_name }}
-          body_path: release_notes.md
-          files: |
-            ./release-assets/*.tar.gz
-            ./release-assets/*.zip
-            ./release-assets/SHA256SUMS.txt
-          draft: false
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}
-          generate_release_notes: false
+(cd "$DIST" && sha256sum *.tar.gz *.zip 2>/dev/null > SHA256SUMS.txt || true)
+ls -lh "$DIST"/
