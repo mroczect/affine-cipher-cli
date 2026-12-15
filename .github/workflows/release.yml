@@ -22,16 +22,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      # [FIX] Pakai setup-zig action yang sudah tested dan auto-cache
       - name: Install Zig
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.17.0
+
+      - name: Verify Zig installation
         run: |
-          ZIG_VERSION="0.13.0"
-          wget -q "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz"
-          tar -xf "zig-linux-x86_64-${ZIG_VERSION}.tar.xz"
-          echo "$(pwd)/zig-linux-x86_64-${ZIG_VERSION}" >> "$GITHUB_PATH"
+          echo "=== Zig version ==="
           zig version
+          echo "=== Zig location ==="
+          which zig
 
       - name: Install zip (for Windows archive)
         run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Make build script executable
+        run: chmod +x ./scripts/build-release.sh
 
       - name: Build all release targets
         run: ./scripts/build-release.sh "${GITHUB_REF_NAME}"
@@ -43,6 +51,9 @@ jobs:
           echo ""
           echo "=== Checksums ==="
           cat dist/SHA256SUMS.txt
+          echo ""
+          echo "=== Artifact count ==="
+          echo "Total: $(ls dist/*.tar.gz dist/*.zip 2>/dev/null | wc -l) files"
 
       - name: Upload all artifacts
         uses: actions/upload-artifact@v4
@@ -72,7 +83,9 @@ jobs:
           path: ./release-assets
 
       - name: List release assets
-        run: ls -lh ./release-assets/
+        run: |
+          echo "=== Release assets ==="
+          ls -lh ./release-assets/
 
       - name: Find previous tag for changelog link
         id: prev_tag
@@ -95,13 +108,13 @@ jobs:
 
           | Platform | Architecture | Notes | File |
           |----------|-------------|-------|------|
-          | Linux | x64 | glibc (Ubuntu, Debian, CentOS) | `cipher_tool-linux-x64-${{ github.ref_name }}.tar.gz` |
-          | Linux | x64 | **musl static** (Alpine, containers, portable) | `cipher_tool-linux-x64-static-${{ github.ref_name }}.tar.gz` |
-          | Linux | ARM64 | glibc (Raspberry Pi 4, AWS Graviton) | `cipher_tool-linux-arm64-${{ github.ref_name }}.tar.gz` |
-          | Linux | ARM64 | **musl static** (ARM portable) | `cipher_tool-linux-arm64-static-${{ github.ref_name }}.tar.gz` |
-          | macOS | x64 | Intel Mac | `cipher_tool-macos-x64-${{ github.ref_name }}.tar.gz` |
-          | macOS | ARM64 | Apple Silicon (M1/M2/M3) | `cipher_tool-macos-arm64-${{ github.ref_name }}.tar.gz` |
-          | Windows | x64 | MinGW-w64 | `cipher_tool-windows-x64-${{ github.ref_name }}.zip` |
+          | Linux | x64 | glibc (Ubuntu, Debian, CentOS) | `cipher_tool-x86_64-linux-gnu-${{ github.ref_name }}.tar.gz` |
+          | Linux | x64 | **musl static** (Alpine, containers, portable) | `cipher_tool-x86_64-linux-musl-${{ github.ref_name }}.tar.gz` |
+          | Linux | ARM64 | glibc (Raspberry Pi 4, AWS Graviton) | `cipher_tool-aarch64-linux-gnu-${{ github.ref_name }}.tar.gz` |
+          | Linux | ARM64 | **musl static** (ARM portable) | `cipher_tool-aarch64-linux-musl-${{ github.ref_name }}.tar.gz` |
+          | macOS | x64 | Intel Mac | `cipher_tool-x86_64-macos-${{ github.ref_name }}.tar.gz` |
+          | macOS | ARM64 | Apple Silicon (M1/M2/M3) | `cipher_tool-aarch64-macos-${{ github.ref_name }}.tar.gz` |
+          | Windows | x64 | MinGW-w64 | `cipher_tool-x86_64-windows-gnu-${{ github.ref_name }}.zip` |
 
           ### 🔒 Integrity Verification
 
@@ -126,14 +139,14 @@ jobs:
 
           **Windows (PowerShell):**
           ```powershell
-          Expand-Archive cipher_tool-windows-x64-${{ github.ref_name }}.zip
-          cd cipher_tool-windows-x64-${{ github.ref_name }}
+          Expand-Archive cipher_tool-*-windows-*.zip
+          cd cipher_tool-*-windows-*
           .\cipher_tool.exe --help
           ```
 
           ### 🛠️ Build Info
 
-          - **Cross-compiler**: Zig $(zig version)
+          - **Cross-compiler**: Zig 0.13.0
           - **C++ Standard**: C++20
           - **Optimization**: -O2 (release)
           - **Static linking**: musl variants (no libc dependency)
