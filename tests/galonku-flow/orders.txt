@@ -1,5 +1,5 @@
 # id,customer,total,date
-42,Wijaya Depot,19000,2026-11-17
-43,Toko Sejahtera,25000,2026-11-17
-44,Wijaya Depot,20000,2026-11-18
-45,Toko Sejahtera,65000,2026-11-18
+42,Riverside Depot,19000,2026-11-17
+43,Uptown Store,25000,2026-11-17
+44,Riverside Depot,20000,2026-11-18
+45,Uptown Store,65000,2026-11-18
