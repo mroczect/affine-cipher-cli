@@ -1,64 +1,75 @@
 #!/usr/bin/env bash
-set -u
+set -uo pipefail
 
-BIN="${1:?usage: $0 <binary>}"
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="${1:-}"
+
+if [[ -z "$BIN" ]]; then
+    printf 'usage: %s <cipher_tool-binary>\n' "$0" >&2
+    exit 2
+fi
+
+if [[ "$BIN" != /* ]]; then
+    BIN="$ROOT_DIR/$BIN"
+fi
+
+if [[ ! -x "$BIN" ]]; then
+    printf 'ERROR: executable not found: %s\n' "$BIN" >&2
+    exit 2
+fi
+
 PASS=0
 FAIL=0
 
 run_case() {
     local name="$1"
     local expected_exit="$2"
-    local expected_substr="$3"
+    local expected_text="$3"
     shift 3
 
-    local output exit_code
-    output=$("$BIN" "$@" 2>&1)
-    exit_code=$?
+    local output actual_exit
+    if output=$("$BIN" "$@" 2>&1); then
+        actual_exit=0
+    else
+        actual_exit=$?
+    fi
 
     local ok=1
-    if [[ "$exit_code" -ne "$expected_exit" ]]; then
-        echo "FAIL [$name] exit=$exit_code expected=$expected_exit"
+    if [[ "$actual_exit" -ne "$expected_exit" ]]; then
+        printf 'FAIL [%s] exit=%s expected=%s\n' "$name" "$actual_exit" "$expected_exit"
         ok=0
     fi
-    if [[ -n "$expected_substr" ]] && ! grep -qF -- "$expected_substr" <<< "$output"; then
-        echo "FAIL [$name] missing: $expected_substr"
+
+    if [[ -n "$expected_text" ]] && ! grep -Fq -- "$expected_text" <<< "$output"; then
+        printf 'FAIL [%s] missing output: %s\n' "$name" "$expected_text"
         ok=0
     fi
 
     if [[ "$ok" -eq 1 ]]; then
-        echo "PASS [$name]"
+        printf 'PASS [%s]\n' "$name"
         PASS=$((PASS + 1))
     else
-        echo "  output was:"
+        printf '  actual output:\n'
         while IFS= read -r line; do
-            echo "    $line"
+            printf '    %s\n' "$line"
         done <<< "$output"
         FAIL=$((FAIL + 1))
     fi
 }
 
-# Expected tokens for orders in orders.txt (a=15, b=4):
-#   order 42 -> ORD42 -> GZX42
-#   order 43 -> ORD43 -> GZX43
-#   order 44 -> ORD44 -> GZX44
-#   order 45 -> ORD45 -> GZX45
-# HZX42 decrypts to VRD42 (prefix bad)
-# GZX99 decrypts to ORD99 (order missing)
+run_case 'help'                         0 'Usage:' --help
+run_case 'short help'                   0 'Usage:' -h
+run_case 'valid key'                    0 'VALID' validate 15
+run_case 'negative key normalization'   0 'a          : 15' validate -11
+run_case 'invalid key'                  2 'INVALID' validate 6
+run_case 'encrypt'                      0 'hasil      : HUZSO' encrypt VIRUS 15 4
+run_case 'encrypt lowercase and digits' 0 'hasil      : HUZSO-42' encrypt Virus-42 15 4
+run_case 'decrypt'                      0 'hasil      : VIRUS' decrypt HUZSO 15 4
+run_case 'invalid encryption key'       2 'ERROR: kunci' encrypt VIRUS 6 4
+run_case 'missing command'              1 'no command given'
+run_case 'unknown command'              1 'unknown command: encode' encode VIRUS
+run_case 'invalid integer'              1 'invalid integer' validate abc
+run_case 'integer overflow'             1 'invalid integer' validate 2147483648
 
-run_case "full flow order 42"         0  "admin   result    VALID"    42
-run_case "full flow order 43"         0  "admin   result    VALID"    43
-run_case "verify valid token"         0  "admin   result    VALID"    --verify GZX42
-run_case "verify tampered token"      3  "admin   result    INVALID"  --verify HZX42
-run_case "verify garbage token"       3  "admin   result    INVALID"  --verify XXXXX
-run_case "verify non-existent order"  3  "admin   result    INVALID"  --verify GZX99
-run_case "agent unknown order"        1  "agent   result    ERROR"    999
-
-run_case "no args"                    1  "usage:"
-run_case "help"                       0  "usage:"              --help
-run_case "invalid id"                 1  "must be an integer"  abc
-run_case "negative id"                1  "must be positive"    -5
-run_case "verify missing token"       1  "needs <token>"       --verify
-
-echo
-echo "Result: $PASS passed, $FAIL failed"
-[[ $FAIL -eq 0 ]]
+printf '\nResult: %s passed, %s failed\n' "$PASS" "$FAIL"
+[[ "$FAIL" -eq 0 ]]
