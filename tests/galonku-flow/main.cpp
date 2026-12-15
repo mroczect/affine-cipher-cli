@@ -2,139 +2,11 @@
  * galonku_flow.cpp
  *
  * GalonKu invoice token verification — end-to-end simulation.
- *
- * ============================================================================
- * OVERVIEW
- * ============================================================================
- *
- * Standalone C++ executable that simulates the invoice verification flow of
- * the GalonKu PHP + MySQL application (project PBL). It drives the real
- * `cipher_tool` binary from the parent repository via popen() rather than
- * mocking the cipher operations, so the flow exercises the actual encrypt
- * and decrypt code paths.
- *
- * The program mirrors two PHP endpoints:
- *
- *   1. Agent invoice generation  (agent/invoice.php)
- *        - Reads order data from the database
- *        - Encrypts "ORD<id>" with the Affine cipher (key a=15, b=4)
- *        - Prints the resulting token on the invoice
- *
- *   2. Admin token verification  (admin/verifikasi_token.php)
- *        - Receives a token from the admin
- *        - Decrypts it with the same key
- *        - Extracts the order id from the "ORD<id>" plaintext
- *        - Looks up the order in the database
- *        - Reports VALID or INVALID with a reason
- *
- * ============================================================================
- * DATA SOURCES
- * ============================================================================
- *
- * orders.txt
- *     Simulated `orders` table. CSV format, one order per line:
- *
- *         id,customer,total,date
- *
- *     Lines starting with '#' and empty lines are ignored. Malformed rows
- *     are silently skipped. Example:
- *
- *         42,Wijaya Depot,19000,2026-11-17
- *
- * <repo>/build/cipher_tool
- *     Real cipher executable from the parent repository. Invoked via shell
- *     for encrypt/decrypt operations. See `src/cli.cpp` in the parent repo
- *     for the exact CLI contract.
- *
- * ============================================================================
- * CLI CONTRACT — cipher_tool
- * ============================================================================
- *
- * The parent binary emits human-readable output. Relevant lines:
- *
- *     $ cipher_tool encrypt <text> <a> <b>
- *     ENCRYPT
- *       input      : <text>
- *       kunci      : a=<a>, b=<b>
- *       hasil      : <ciphertext>
- *
- *     $ cipher_tool decrypt <text> <a> <b>
- *     DECRYPT
- *       input      : <text>
- *       kunci      : a=<a>, b=<b>
- *       invers a   : <a^-1 mod 26>
- *       hasil      : <plaintext>
- *
- *     $ cipher_tool validate <a>
- *     VALID | INVALID
- *       ...
- *
- * This program parses the "hasil      :" line to extract the cipher output.
- *
- * ============================================================================
- * EXIT CODES
- * ============================================================================
- *
- *   0   Success. Verification completed and the result is VALID.
- *   1   Fatal error. Bad arguments, missing files, no orders loaded,
- *       or order id not found during agent flow.
- *   2   Cipher operation failed during the agent flow. cipher_tool
- *       returned a non-zero exit code or its output could not be parsed.
- *   3   Admin verification returned INVALID. The token was rejected with
- *       a reason printed on stderr.
- *
- * ============================================================================
- * INTERNAL STRUCTURE
- * ============================================================================
- *
- *   Order            Data row from orders.txt
- *   PipeResult       Captured stdout + exit code from a shell command
- *
- *   trim()           Strip leading/trailing whitespace from a string_view
- *   emit()           Print one aligned `role  key  value` line
- *   run_pipe()       Execute a command, capture stdout, wait for exit
- *   extract_hasil()  Parse the "hasil :" line from cipher_tool output
- *   load_orders()    Read orders.txt into vector<Order>
- *   find_order()     Linear search by id
- *   admin_verify()   Decrypt a token, parse, look up, report result
- *   full_flow()      Agent invoice generation + admin verification
- *   usage()          Print CLI usage to stderr
- *   main()           Path resolution, argument parsing, dispatch
- *
- * ============================================================================
- * DEPENDENCIES
- * ============================================================================
- *
- *   - C++20 (std::filesystem, std::optional, std::string_view)
- *   - POSIX popen() / pclose() — Linux and macOS only, not Windows
- *   - Local files: orders.txt, <repo>/build/cipher_tool
- *   - Build: g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2
- *
- * ============================================================================
- * NOT SIMULATED
- * ============================================================================
- *
- *   - PHP files themselves are not executed (agent/invoice.php,
- *     admin/verifikasi_token.php are documented for reference only)
- *   - MySQL is not queried; orders.txt stands in for the database
- *   - Authentication, session, and login state are not modeled
- *
- * ============================================================================
- * USAGE
- * ============================================================================
- *
- *   $ ./galonku_flow <id_order>          # full flow (agent + admin)
- *   $ ./galonku_flow --verify <token>    # admin verification only
- *
- * Examples:
- *
- *   $ ./galonku_flow 42
- *   $ ./galonku_flow --verify GZX42
- *   $ ./galonku_flow --verify HZX42      # tampered token — INVALID
  */
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -150,8 +22,6 @@
 
 #ifdef _WIN32
     #include <process.h>
-    // Di Windows/MinGW, pclose mengembalikan exit code langsung.
-    // Macro ini meniru perilaku POSIX agar kode di bawahnya tetap sama.
     #ifndef WIFEXITED
     #define WIFEXITED(status) (((status) & 0xFF) == 0)
     #endif
@@ -162,43 +32,18 @@
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Data types
-// ---------------------------------------------------------------------------
-
-/**
- * Order — one row from orders.txt (stand-in for the `orders` table).
- *
- * Fields mirror the columns used by the invoice and verification flow.
- */
 struct Order {
-    int id = 0;                // Order id (primary key)
-    std::string customer;      // Customer display name
-    int total = 0;             // Total in Rupiah, integer (no decimals)
-    std::string date;          // ISO date, YYYY-MM-DD
+    int id = 0;
+    std::string customer;
+    int total = 0;
+    std::string date;
 };
 
-/**
- * PipeResult — result of a shell command executed via popen().
- *
- * `out` holds the complete stdout as a single string. `exit_code` is
- * WEXITSTATUS(3), or -1 if the child was killed or terminated abnormally.
- */
 struct PipeResult {
     std::string out;
     int exit_code = -1;
 };
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * trim — remove leading and trailing ASCII whitespace.
- *
- * Returns a copy of the string_view with all leading and trailing
- * whitespace characters (space, tab, newline, carriage return) removed.
- */
 std::string trim(std::string_view sv) {
     size_t s = 0, e = sv.size();
     while (s < e && std::isspace(static_cast<unsigned char>(sv[s]))) ++s;
@@ -207,14 +52,45 @@ std::string trim(std::string_view sv) {
 }
 
 /**
- * emit — print one aligned log line to stdout.
+ * parseOrderID — parse a string_view as a strict base-10 integer.
  *
- * Format:
- *     <role><padding><key><padding><value>\n
+ * Unlike std::stoi, this rejects:
+ *   - trailing characters ("42x")
+ *   - leading whitespace
+ *   - overflow
  *
- * Column widths: role = 8, key = 10. Left-aligned. The padding is spaces.
- * Used uniformly for all flow output to keep the log scannable.
+ * Returns true and sets `out` on success, false otherwise.
  */
+bool parseOrderID(std::string_view s, int& out) noexcept {
+    if (s.empty()) return false;
+    int value = 0;
+    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    if (ec != std::errc{} || ptr != s.data() + s.size()) return false;
+    out = value;
+    return true;
+}
+
+/**
+ * shell_quote — wrap a string in single quotes for safe shell passing.
+ *
+ * Escapes embedded single quotes via the standard trick:
+ *   'foo'bar' → 'foo'\''bar'
+ *
+ * This is required because popen() invokes /bin/sh, and unquoted tokens
+ * with shell metacharacters ($, `, \, etc.) would be expanded.
+ */
+std::string shell_quote(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('\'');
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out.push_back(c);
+    }
+    out.push_back('\'');
+    return out;
+}
+
 void emit(std::string_view role, std::string_view key, std::string_view val) {
     std::cout << std::left
               << std::setw(8)  << role
@@ -223,17 +99,6 @@ void emit(std::string_view role, std::string_view key, std::string_view val) {
               << "\n";
 }
 
-/**
- * run_pipe — execute a shell command and capture its stdout.
- *
- * Runs `cmd` through the shell via popen(). Blocks until the child exits.
- * Returns a PipeResult with the full stdout and WEXITSTATUS(3). `exit_code`
- * is -1 if the child was terminated by a signal or popen() failed.
- *
- * Caller is responsible for the exit-code interpretation; this function
- * does not distinguish "command not found" (127) from "command rejected
- * input" (2) etc.
- */
 PipeResult run_pipe(const std::string& cmd) {
     PipeResult res;
     FILE* p = popen(cmd.c_str(), "r");
@@ -245,19 +110,6 @@ PipeResult run_pipe(const std::string& cmd) {
     return res;
 }
 
-/**
- * extract_hasil — parse the "hasil :" line from cipher_tool's stdout.
- *
- * The cipher_tool emits lines like:
- *     "  hasil      : HUZSO"
- *
- * This function finds that line (matching the exact prefix "hasil      :")
- * and returns the trimmed text after the colon. If the line is absent or
- * the output is empty, returns std::nullopt.
- *
- * Note: "hasil" is Indonesian for "result". It is the literal marker used
- * by cipher_tool's output format and is not configurable.
- */
 std::optional<std::string> extract_hasil(const std::string& out) {
     std::istringstream ss(out);
     std::string line;
@@ -270,16 +122,6 @@ std::optional<std::string> extract_hasil(const std::string& out) {
     return std::nullopt;
 }
 
-/**
- * load_orders — read orders.txt into a vector<Order>.
- *
- * Format: one order per line, comma-separated: id,customer,total,date.
- * Lines starting with '#' are treated as comments and skipped. Blank
- * lines are skipped. Malformed rows (missing columns, non-integer id or
- * total) are silently dropped.
- *
- * Returns an empty vector if the file cannot be opened.
- */
 std::vector<Order> load_orders(const std::filesystem::path& p) {
     std::vector<Order> res;
     std::ifstream in(p);
@@ -294,48 +136,22 @@ std::vector<Order> load_orders(const std::filesystem::path& p) {
             std::getline(ss, o.customer, ',') &&
             std::getline(ss, s_total, ',') &&
             std::getline(ss, o.date, ',')) {
-            try {
-                o.id = std::stoi(s_id);
-                o.total = std::stoi(s_total);
+            int id_val = 0, total_val = 0;
+            if (parseOrderID(s_id, id_val) && parseOrderID(s_total, total_val)) {
+                o.id = id_val;
+                o.total = total_val;
                 res.push_back(o);
-            } catch (...) {}
+            }
         }
     }
     return res;
 }
 
-/**
- * find_order — linear search for an order by id.
- *
- * Returns the first Order whose id matches, or std::nullopt if not found.
- */
 std::optional<Order> find_order(const std::vector<Order>& v, int id) {
     for (const auto& o : v) if (o.id == id) return o;
     return std::nullopt;
 }
 
-// ---------------------------------------------------------------------------
-// Flow stages
-// ---------------------------------------------------------------------------
-
-/**
- * admin_verify — decrypt a token and validate it against `orders`.
- *
- * Steps:
- *   1. Run `cipher_tool decrypt <token> 15 4`
- *   2. Parse the "hasil :" line from the output
- *   3. Verify the plaintext starts with "ORD"
- *   4. Extract the numeric order id after "ORD"
- *   5. Look up that id in `orders`
- *   6. Emit a result line: VALID or INVALID with reason
- *
- * Returns:
- *   0  VALID (order matched)
- *   3  INVALID (any failure — token malformed, unknown key, order missing)
- *
- * All progress and results are written to stdout via emit(). Reason for
- * INVALID is included inline in the result line.
- */
 int admin_verify(
     const std::vector<Order>& orders,
     const std::filesystem::path& tool,
@@ -343,7 +159,8 @@ int admin_verify(
 ) {
     emit("admin", "verify", token);
 
-    const std::string cmd = tool.string() + " decrypt " + token + " 15 4 2>/dev/null";
+    // [FIX] Quote token to prevent shell expansion/injection.
+    const std::string cmd = tool.string() + " decrypt " + shell_quote(token) + " 15 4 2>/dev/null";
     const auto r = run_pipe(cmd);
 
     if (r.exit_code != 0) {
@@ -374,7 +191,11 @@ int admin_verify(
         return 3;
     }
 
-    const int id = std::stoi(id_str);
+    int id = 0;
+    if (!parseOrderID(id_str, id)) {
+        emit("admin", "result", "INVALID (malformed ID)");
+        return 3;
+    }
     emit("admin", "lookup", "#" + std::to_string(id));
 
     const auto db_opt = find_order(orders, id);
@@ -389,22 +210,6 @@ int admin_verify(
     return 0;
 }
 
-/**
- * full_flow — simulate the agent creating an invoice, then hand the
- * generated token to admin_verify().
- *
- * Steps:
- *   1. Look up the order in `orders`; abort with exit 1 if missing
- *   2. Emit the order id and generated invoice number
- *   3. Run `cipher_tool encrypt ORD<id> 15 4` to obtain a token
- *   4. Emit the token, then delegate to admin_verify()
- *
- * Returns:
- *   0  Success (admin_verify returned 0)
- *   1  Order not found
- *   2  Cipher operation failed
- *   3  Admin verification returned INVALID (propagated)
- */
 int full_flow(
     const std::vector<Order>& orders,
     const std::filesystem::path& tool,
@@ -421,8 +226,10 @@ int full_flow(
     const Order& o = *order_opt;
     emit("agent", "invoice", "INV-" + o.date + "-" + std::to_string(o.id));
 
+    // The "ORD<id>" literal contains only digits + letters; shell_quote is
+    // still applied for consistency and defense in depth.
     const std::string enc_cmd =
-        tool.string() + " encrypt ORD" + std::to_string(id_order) + " 15 4 2>/dev/null";
+        tool.string() + " encrypt " + shell_quote("ORD" + std::to_string(id_order)) + " 15 4 2>/dev/null";
     const auto enc = run_pipe(enc_cmd);
 
     if (enc.exit_code != 0) {
@@ -444,13 +251,6 @@ int full_flow(
     return admin_verify(orders, tool, token);
 }
 
-// ---------------------------------------------------------------------------
-// CLI
-// ---------------------------------------------------------------------------
-
-/**
- * usage — print CLI usage to stderr.
- */
 void usage(const char* prog) {
     std::cerr << "usage: " << prog << " <id_order>\n"
               << "       " << prog << " --verify <token>\n"
@@ -466,25 +266,6 @@ void usage(const char* prog) {
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// Entry point
-// ---------------------------------------------------------------------------
-
-/**
- * main — resolve file paths, parse arguments, dispatch.
- *
- * Path resolution walks upward from the executable's directory so the
- * binary works whether it is invoked from `tests/galonku-flow/`, from
- * the repo root, or from anywhere else on the system. It tries multiple
- * candidate locations for both `cipher_tool` and `orders.txt` and stops
- * at the first that exists.
- *
- * Argument dispatch:
- *   <id_order>        → full_flow()
- *   --verify <token>  → admin_verify()
- *   -h | --help       → usage(), exit 0
- *   anything else     → usage(), exit 1
- */
 int main(int argc, char** argv) {
     const std::filesystem::path self_dir =
         std::filesystem::weakly_canonical(argv[0]).parent_path();
@@ -541,9 +322,11 @@ int main(int argc, char** argv) {
 
     const std::string_view mode = argv[1];
 
+    // [FIX] --verify harus menerima TEPAT satu argumen (token).
+    // argc == 3 berarti: prog, --verify, token
     if (mode == "--verify") {
-        if (argc < 3) {
-            std::cerr << "ERROR: --verify needs <token>\n";
+        if (argc != 3) {
+            std::cerr << "ERROR: --verify needs exactly one <token>\n";
             usage(argv[0]);
             return 1;
         }
@@ -555,10 +338,10 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // [FIX] Parse integer dengan ketat — menolak trailing characters ("42x"),
+    // overflow, dan string non-integer.
     int id = 0;
-    try {
-        id = std::stoi(std::string(mode));
-    } catch (...) {
+    if (!parseOrderID(mode, id)) {
         std::cerr << "ERROR: id_order must be an integer\n";
         return 1;
     }

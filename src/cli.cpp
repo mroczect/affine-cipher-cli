@@ -13,7 +13,7 @@
  * Implementation of the CLI driver.
  *
  * Structure:
- *   - Mode    — enum of the three valid subcommands
+ *   - Mode    — enum of the supported subcommands (+ help)
  *   - Command — parsed valid command with all arguments
  *   - Error   — parse failure with message and usage flag
  *   - parse() — argv → variant<Command, Error>, no exceptions
@@ -28,21 +28,22 @@ namespace cli {
 namespace {
 
 /**
- * Mode — the three subcommands supported by cipher_tool.
+ * Mode — the subcommands supported by cipher_tool.
  */
-enum class Mode { Encrypt, Decrypt, Validate };
+enum class Mode { Encrypt, Decrypt, Validate, Help };
 
 /**
  * Command — a successfully parsed subcommand with all arguments.
  *
  * For Mode::Validate, only `a` is meaningful; `text` and `b` are present
- * for struct uniformity but unused.
+ * for struct uniformity but unused. For Mode::Help, all payload fields
+ * are ignored.
  */
 struct Command {
     Mode mode;
-    std::string text;   // cipher input (empty for Validate)
+    std::string text;   // cipher input (empty for Validate / Help)
     int a;              // key component 'a' (or the argument for Validate)
-    int b;              // key component 'b' (unused for Validate)
+    int b;              // key component 'b' (unused for Validate / Help)
 };
 
 /**
@@ -96,6 +97,7 @@ void printUsage(std::ostream& os, std::string_view prog) {
  * parse — parse argv into a Command or Error.
  *
  * Grammar:
+ *   cipher_tool -h | --help
  *   cipher_tool validate <a>
  *   cipher_tool encrypt  <text> <a> <b>
  *   cipher_tool decrypt  <text> <a> <b>
@@ -113,6 +115,12 @@ std::variant<Command, Error> parse(int argc, char** argv) {
     }
 
     const std::string_view mode = argv[1];
+
+    // [FIX] Recognize -h / --help as a valid subcommand that prints usage
+    // and exits successfully (exit code 0).
+    if (mode == "-h" || mode == "--help") {
+        return Command{ Mode::Help, "", 0, 0 };
+    }
 
     if (mode == "validate") {
         if (argc != 3) return Error{ "validate takes exactly 1 argument", true };
@@ -239,6 +247,11 @@ int run(int argc, char** argv) {
 
     const auto& cmd = std::get<Command>(parsed);
     switch (cmd.mode) {
+        case Mode::Help:
+            // Print to stdout and exit successfully — standard CLI
+            // convention, and what tests/run_tests.sh expects.
+            printUsage(std::cout, prog);
+            return 0;
         case Mode::Validate: return handleValidate(cmd.a);
         case Mode::Encrypt:  return handleCipher(Mode::Encrypt, cmd.text, cmd.a, cmd.b);
         case Mode::Decrypt:  return handleCipher(Mode::Decrypt, cmd.text, cmd.a, cmd.b);
