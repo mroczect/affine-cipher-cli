@@ -6,3 +6,6 @@ tests/galonku-flow/build/
 .DS_Store
 .velodiff_dist.diff
 .snapcat.md
+build-zig/
+dist/
+build-all.sh
